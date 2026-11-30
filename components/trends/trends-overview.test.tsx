@@ -85,7 +85,9 @@ describe('TrendsOverview', () => {
     await seedTwoDays();
     render();
 
-    expect(await screen.findByText('2 of 30 days logged')).toBeInTheDocument();
+    expect(
+      await screen.findByText('2 of 30 days fully logged'),
+    ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '30 days' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -108,12 +110,12 @@ describe('TrendsOverview', () => {
       await screen.findByRole('figure', {
         name:
           `From ${formatDay(addDays(today, -29))} to ${formatDay(today)}: ` +
-          '2 of 30 days logged, averaging 2,200 kcal a day against a goal of 2,000 kcal. ' +
+          '2 of 30 days fully logged, averaging 2,200 kcal a day against a goal of 2,000 kcal. ' +
           'The 7-day average ends at 2,200 kcal.',
       }),
     ).toBeInTheDocument();
     expect(figureIn('Macros')).toHaveAccessibleName(
-      'On an average logged day: protein 125 g, carbohydrate 250 g, fat 80 g.',
+      'On an average fully logged day: protein 125 g, carbohydrate 250 g, fat 80 g.',
     );
   });
 
@@ -122,16 +124,22 @@ describe('TrendsOverview', () => {
     await logDay(addDays(today, -10), { energy_kcal: 1000 });
     const { user } = render();
 
-    expect(await screen.findByText('3 of 30 days logged')).toBeInTheDocument();
+    expect(
+      await screen.findByText('3 of 30 days fully logged'),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '7 days' }));
-    expect(await screen.findByText('2 of 7 days logged')).toBeInTheDocument();
+    expect(
+      await screen.findByText('2 of 7 days fully logged'),
+    ).toBeInTheDocument();
     expect(figureIn('Energy')).toHaveAccessibleName(
       new RegExp(`^From ${formatDay(addDays(today, -6))} to `),
     );
 
     await user.click(screen.getByRole('button', { name: '90 days' }));
-    expect(await screen.findByText('3 of 90 days logged')).toBeInTheDocument();
+    expect(
+      await screen.findByText('3 of 90 days fully logged'),
+    ).toBeInTheDocument();
     expect(shown('Average energy')).toBe('1,800 kcal');
   });
 
@@ -142,7 +150,9 @@ describe('TrendsOverview', () => {
     await logMeal(today, 'snack', { energy_kcal: 200 });
     const { user } = render();
 
-    expect(await screen.findByText('1 of 30 days logged')).toBeInTheDocument();
+    expect(
+      await screen.findByText('1 of 30 days fully logged'),
+    ).toBeInTheDocument();
     expect(shown('Average energy')).toBe('2,400 kcal');
     expect(figureIn('Energy')).toHaveAccessibleName(
       new RegExp(
@@ -151,7 +161,9 @@ describe('TrendsOverview', () => {
     );
 
     await user.click(screen.getByRole('button', { name: '7 days' }));
-    expect(await screen.findByText('1 of 7 days logged')).toBeInTheDocument();
+    expect(
+      await screen.findByText('1 of 7 days fully logged'),
+    ).toBeInTheDocument();
     expect(figureIn('Energy')).toHaveAccessibleName(
       new RegExp(
         `^From ${formatDay(addDays(today, -7))} to ${formatDay(addDays(today, -1))}: `,
@@ -166,15 +178,31 @@ describe('TrendsOverview', () => {
     await logMeal(today, 'dinner', { energy_kcal: 800 });
     render();
 
-    expect(await screen.findByText('2 of 30 days logged')).toBeInTheDocument();
+    expect(
+      await screen.findByText('2 of 30 days fully logged'),
+    ).toBeInTheDocument();
     expect(shown('Average energy')).toBe('2,200 kcal');
+  });
+
+  it('leaves out the past days missing breakfast, lunch or dinner', async () => {
+    await seedTwoDays();
+    await logMeal(addDays(today, -2), 'breakfast', { energy_kcal: 400 });
+    await logMeal(addDays(today, -2), 'dinner', { energy_kcal: 600 });
+    await logMeal(addDays(today, -3), 'snack', { energy_kcal: 300 });
+    render();
+
+    expect(
+      await screen.findByText('2 of 30 days fully logged'),
+    ).toBeInTheDocument();
+    expect(shown('Average energy')).toBe('2,200 kcal');
+    expect(shown('Adherence')).toBe('50%');
   });
 
   it('leaves out the charts of a range with nothing logged', async () => {
     render();
 
     expect(
-      await screen.findByText('Nothing logged in the last 30 days.'),
+      await screen.findByText('No fully logged days in the last 30 days.'),
     ).toBeInTheDocument();
     expect(shown('Average energy')).toBe('–');
     expect(shown('Adherence')).toBe('–');
@@ -186,7 +214,9 @@ describe('TrendsOverview', () => {
     await logDay(today, { energy_kcal: 2000 });
     render();
 
-    expect(await screen.findByText('1 of 30 days logged')).toBeInTheDocument();
+    expect(
+      await screen.findByText('1 of 30 days fully logged'),
+    ).toBeInTheDocument();
     expect(shown('Adherence')).toBe('–');
     expect(figureIn('Energy')).toHaveAccessibleName(
       /averaging 2,000 kcal a day\. The 7-day average/,
@@ -263,7 +293,7 @@ describe('TrendsOverview', () => {
         screen.getAllByRole('figure').map((figure) => figure.textContent),
       ).toEqual([
         expect.stringMatching(/^From .* averaging 2,200 kcal a day/),
-        expect.stringMatching(/^On an average logged day/),
+        expect.stringMatching(/^On an average fully logged day/),
         expect.stringMatching(/^From .* 1 weight between 78 kg and 78 kg/),
       ]);
     },

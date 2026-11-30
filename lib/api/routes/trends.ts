@@ -12,12 +12,14 @@ import { trendDay } from '../schemas.ts';
 const dayOf = ({
   date,
   logged,
+  complete,
   totals,
   rollingAverage,
   goal,
 }: TrendDay & { goal: NutrientVector | null }) => ({
   date,
   logged,
+  complete,
   totals,
   rollingAverage,
   goal,
@@ -28,7 +30,7 @@ export const trendsRoute = apiHandler({
   path: '/trends',
   operationId: 'getTrends',
   summary: 'Trends over a range of days',
-  description: `Each day of an inclusive range, at most ${maxTrendRangeDays} days: its totals, whether anything was logged, the rolling seven-day average over logged days, and the goal on that date. Adherence is the share of logged days within 10% of their energy goal, null when no day had one.`,
+  description: `Each day of an inclusive range, at most ${maxTrendRangeDays} days: its totals, whether anything was logged, whether it is complete (breakfast, lunch and dinner all logged), the rolling seven-day average over complete days, and the goal on that date. Adherence is the share of complete days within 10% of their energy goal, null when no day had one.`,
   scope: 'read',
   input: trendRangeSchema.describe('An inclusive range of days.'),
   output: z.object({
@@ -47,6 +49,7 @@ export const trendsRoute = apiHandler({
         {
           date: '2026-10-19',
           logged: true,
+          complete: true,
           totals: {
             energy_kcal: 2104,
             protein: 118,
@@ -69,6 +72,7 @@ export const trendsRoute = apiHandler({
         {
           date: '2026-10-20',
           logged: true,
+          complete: true,
           totals: {
             energy_kcal: 1890,
             protein: 121,

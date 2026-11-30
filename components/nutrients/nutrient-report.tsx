@@ -40,8 +40,8 @@ const defaultRange = reportRanges[1];
 
 const daysOf = (count: number) => (count === 1 ? '1 day' : `${count} days`);
 
-export const daysWithDataNote = (withData: number, loggedDays: number) =>
-  `Data on ${withData} of ${daysOf(loggedDays)}`;
+export const daysWithDataNote = (withData: number, completeDays: number) =>
+  `Data on ${withData} of ${daysOf(completeDays)}`;
 
 function ReportSkeleton() {
   return (
@@ -108,26 +108,26 @@ function Report({
     return <FormError>{loadFailed}</FormError>;
   }
 
-  const { loggedDays, daysWithData, average, goal } = report.data;
+  const { completeDays, daysWithData, average, goal } = report.data;
 
   if (average === null) {
     return (
       <p className="text-muted-foreground text-sm">
-        Nothing logged in the last {range.label}.
+        No fully logged days in the last {range.label}.
       </p>
     );
   }
 
   const rows = nutrientProgress(average, goal ?? {});
   const noteOf = ({ key }: NutrientProgress) =>
-    daysWithDataNote(daysWithData[key] ?? 0, loggedDays);
+    daysWithDataNote(daysWithData[key] ?? 0, completeDays);
 
   return (
     <div className="flex flex-col gap-6">
       <p className="text-muted-foreground text-sm">
-        Daily averages over the {daysOf(loggedDays)} logged from{' '}
-        {formatDay(from)} to {formatDay(end)}. Days with nothing logged are left
-        out.
+        Daily averages over the {daysOf(completeDays)} fully logged from{' '}
+        {formatDay(from)} to {formatDay(end)}. Days missing breakfast, lunch or
+        dinner are left out.
       </p>
       {order === 'share' ? (
         <NutrientList rows={byShare(rows)} noteOf={noteOf} />

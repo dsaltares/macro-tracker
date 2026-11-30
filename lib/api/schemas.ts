@@ -291,11 +291,14 @@ export const trendDay = z
   .object({
     date: dateSchema,
     logged: z.boolean().describe('Whether the day has any entry.'),
+    complete: z
+      .boolean()
+      .describe('Whether breakfast, lunch and dinner are all logged.'),
     totals: nutrientVector,
     rollingAverage: nutrientVector
       .nullable()
       .describe(
-        'The average over the seven days ending on this one, over logged days alone.',
+        'The average over the seven days ending on this one, over complete days alone.',
       ),
     goal: nutrientVector.nullable().describe('The goal on this date.'),
   })

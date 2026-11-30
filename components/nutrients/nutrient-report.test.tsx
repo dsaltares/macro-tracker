@@ -41,14 +41,21 @@ const logQuick = (
     },
   );
 
+// Dinner with the nutrients given, after an empty breakfast and lunch, so the
+// day is complete.
+const logDay = async (daysAgo: number, nutrients: NutrientVector) => {
+  await logQuick(daysAgo, {}, 'breakfast');
+  await logQuick(daysAgo, {}, 'lunch');
+  await logQuick(daysAgo, nutrients);
+};
+
 const seedMonth = async () => {
   await seedManualGoal(api.database(), { energy_kcal: 2000, protein: 120 });
-  await logQuick(20, { energy_kcal: 1800, vitamin_c: 30 });
-  await logQuick(10, { energy_kcal: 2200, protein: 100 });
-  await logQuick(0, { energy_kcal: 2000 });
-  await logQuick(0, {}, 'breakfast');
-  await logQuick(0, {}, 'lunch');
-  await logQuick(40, { energy_kcal: 9000, iron: 100 });
+  await logDay(20, { energy_kcal: 1800, vitamin_c: 30 });
+  await logDay(10, { energy_kcal: 2200, protein: 100 });
+  await logQuick(5, { energy_kcal: 500, protein: 400, iron: 50 });
+  await logDay(0, { energy_kcal: 2000 });
+  await logDay(40, { energy_kcal: 9000, iron: 100 });
 };
 
 const render = () => renderUi(<NutrientReport />, { wrap: api.wrap });
@@ -69,12 +76,12 @@ const row = (label: string) => {
 const meter = (name: string) => screen.queryByRole('meter', { name });
 
 describe('NutrientReport', () => {
-  it('averages every nutrient over the logged days of the last 30, with the days that have data', async () => {
+  it('averages every nutrient over the complete days of the last 30, with the days that have data', async () => {
     await seedMonth();
     render();
 
     expect(
-      await screen.findByText(/Daily averages over the 3 days logged/),
+      await screen.findByText(/Daily averages over the 3 days fully logged/),
     ).toBeInTheDocument();
     expect(row('Energy')).toHaveTextContent('2,000 kcal of 2,000 kcal');
     expect(row('Energy')).toHaveTextContent('Data on 3 of 3 days');
@@ -108,18 +115,18 @@ describe('NutrientReport', () => {
     await seedMonth();
     const { user } = render();
 
-    await screen.findByText(/over the 3 days logged/);
+    await screen.findByText(/over the 3 days fully logged/);
     await user.click(screen.getByRole('button', { name: '7 days' }));
 
     expect(
-      await screen.findByText(/over the 1 day logged/),
+      await screen.findByText(/over the 1 day fully logged/),
     ).toBeInTheDocument();
     expect(row('Protein')).toHaveTextContent(noData);
 
     await user.click(screen.getByRole('button', { name: '90 days' }));
 
     expect(
-      await screen.findByText(/over the 4 days logged/),
+      await screen.findByText(/over the 4 days fully logged/),
     ).toBeInTheDocument();
     expect(row('Iron')).toHaveTextContent('Data on 1 of 4 days');
   });
@@ -127,12 +134,12 @@ describe('NutrientReport', () => {
   it('ends the range yesterday while today misses breakfast, lunch or dinner', async () => {
     await logQuick(0, { energy_kcal: 600 }, 'breakfast');
     await logQuick(0, { energy_kcal: 300 }, 'snack');
-    await logQuick(1, { energy_kcal: 2000 });
+    await logDay(1, { energy_kcal: 2000 });
     render();
 
     expect(
       await screen.findByText(
-        `Daily averages over the 1 day logged from ${formatDay(addDays(today, -30))} to ${formatDay(addDays(today, -1))}. Days with nothing logged are left out.`,
+        `Daily averages over the 1 day fully logged from ${formatDay(addDays(today, -30))} to ${formatDay(addDays(today, -1))}. Days missing breakfast, lunch or dinner are left out.`,
       ),
     ).toBeInTheDocument();
     expect(row('Energy')).toHaveTextContent('2,000 kcal');
@@ -142,7 +149,7 @@ describe('NutrientReport', () => {
     render();
 
     expect(
-      await screen.findByText('Nothing logged in the last 30 days.'),
+      await screen.findByText('No fully logged days in the last 30 days.'),
     ).toBeInTheDocument();
   });
 
