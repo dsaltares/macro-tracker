@@ -41,13 +41,16 @@ const from = '2026-09-21';
 const to = '2026-10-20';
 const fixtureDays = 30;
 
-const isLogged = (day: number) => day % 5 !== 4;
+// Days 4, 14 and 24 have nothing logged; days 9, 19 and 29 have dinner alone,
+// so they are logged but not complete and count in no average.
+const isLogged = (day: number) => day % 10 !== 4;
+const isComplete = (day: number) => day % 5 !== 4;
 const kcalOn = (day: number) => 1600 + 100 * (day % 7);
 
 const logQuick = (
   userId: string,
   date: string,
-  meal: 'breakfast' | 'dinner',
+  meal: 'breakfast' | 'lunch' | 'dinner',
   totals: { energy_kcal: number; protein: number },
 ) =>
   as(userId).diary.addQuick({
@@ -57,25 +60,42 @@ const logQuick = (
     nutrients: { totals },
   });
 
+const logMainMeals = async (
+  userId: string,
+  date: string,
+  { energy_kcal, protein }: { energy_kcal: number; protein: number },
+) => {
+  await logQuick(userId, date, 'breakfast', {
+    energy_kcal: 500,
+    protein: 30,
+  });
+  await logQuick(userId, date, 'lunch', { energy_kcal: 600, protein: 30 });
+  await logQuick(userId, date, 'dinner', {
+    energy_kcal: energy_kcal - 1100,
+    protein: protein - 60,
+  });
+};
+
 const logFixture = async () => {
   for (let day = 0; day < fixtureDays; day++) {
-    if (isLogged(day)) {
-      const date = addDays(from, day);
-      await logQuick('user-1', date, 'breakfast', {
-        energy_kcal: 500,
-        protein: 30,
+    const date = addDays(from, day);
+    if (isComplete(day)) {
+      await logMainMeals('user-1', date, {
+        energy_kcal: kcalOn(day),
+        protein: 100,
       });
+    } else if (isLogged(day)) {
       await logQuick('user-1', date, 'dinner', {
-        energy_kcal: kcalOn(day) - 500,
-        protein: 70,
+        energy_kcal: 400,
+        protein: 10,
       });
     }
   }
-  await logQuick('user-1', addDays(from, -1), 'dinner', {
+  await logMainMeals('user-1', addDays(from, -1), {
     energy_kcal: 3000,
     protein: 100,
   });
-  await logQuick('user-1', addDays(to, 1), 'dinner', {
+  await logMainMeals('user-1', addDays(to, 1), {
     energy_kcal: 9000,
     protein: 100,
   });
@@ -105,23 +125,32 @@ describe('trends.range', () => {
     await logFixture();
   });
 
-  it('answers every day of the range with its totals, flagging the days with no entries', async () => {
+  it('answers every day of the range with its totals, flagging the days with no entries and those not complete', async () => {
     const { days } = await as('user-1').trends.range({ from, to });
 
     expect(days).toHaveLength(fixtureDays);
     expect(days.map(({ date }) => date)).toEqual(
       Array.from({ length: fixtureDays }, (_, day) => addDays(from, day)),
     );
-    expect(days.filter(({ logged }) => !logged)).toHaveLength(6);
+    expect(days.filter(({ logged }) => !logged)).toHaveLength(3);
+    expect(days.filter(({ complete }) => !complete)).toHaveLength(6);
     expect(days[0]).toMatchObject({
       date: from,
       logged: true,
+      complete: true,
       totals: { energy_kcal: 1600, protein: 100 },
     });
     expect(days[4]).toMatchObject({
       date: '2026-09-25',
       logged: false,
+      complete: false,
       totals: {},
+    });
+    expect(days[9]).toMatchObject({
+      date: '2026-09-30',
+      logged: true,
+      complete: false,
+      totals: { energy_kcal: 400, protein: 10 },
     });
   });
 
@@ -133,7 +162,7 @@ describe('trends.range', () => {
     expect(days.at(-1)?.goal).toEqual(goal?.nutrients);
   });
 
-  it('averages each day with the six before it, reaching back before the range', async () => {
+  it('averages each day with the six before it over complete days, reaching back before the range', async () => {
     const { days } = await as('user-1').trends.range({ from, to });
 
     expect(days[0]?.rollingAverage).toEqual({
@@ -146,7 +175,7 @@ describe('trends.range', () => {
     });
   });
 
-  it('answers the share of logged days within 10% of the kcal goal', async () => {
+  it('answers the share of complete days within 10% of the kcal goal', async () => {
     expect(
       (await as('user-1').trends.range({ from, to })).adherence,
     ).toBeCloseTo(16 / 24, 10);
@@ -210,6 +239,7 @@ describe('an account without a profile', () => {
 
     expect(days.at(-1)).toMatchObject({
       logged: true,
+      complete: false,
       totals: { energy_kcal: 1800, protein: 90 },
       goal: null,
     });
@@ -223,14 +253,14 @@ describe('trends.nutrients', () => {
     await logFixture();
   });
 
-  it('averages each nutrient over the logged days, against the goal', async () => {
+  it('averages each nutrient over the complete days, against the goal', async () => {
     const result = await as('user-1').trends.nutrients({ from, to });
 
     expect(result).toMatchObject({
       from,
       to,
       days: fixtureDays,
-      loggedDays: 24,
+      completeDays: 24,
       daysWithData: { energy_kcal: 24, protein: 24 },
       average: { energy_kcal: expect.closeTo(1891.67, 2), protein: 100 },
       goal: { energy_kcal: 2000, protein: 120 },
@@ -247,7 +277,7 @@ describe('trends.nutrients', () => {
       from: '2026-01-01',
       to: '2026-01-31',
       days: 31,
-      loggedDays: 0,
+      completeDays: 0,
       daysWithData: {},
       average: null,
       goal: null,

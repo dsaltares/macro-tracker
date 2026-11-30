@@ -26,7 +26,7 @@ import { formatAmount, roundAmount } from '@/lib/domain/nutrition/format';
 import type { NutrientVector } from '@/lib/domain/nutrition/vector';
 import {
   averageOf,
-  loggedAverage,
+  completeAverage,
   rollingAverageDays,
 } from '@/lib/domain/trends/aggregations';
 import { routes } from '@/lib/routes';
@@ -62,7 +62,7 @@ const MacroChartPlot = dynamic(
 
 type Day = {
   date: string;
-  logged: boolean;
+  complete: boolean;
   totals: NutrientVector;
   rollingAverage: NutrientVector | null;
   goal: NutrientVector | null;
@@ -75,8 +75,8 @@ const kcal = (vector: NutrientVector | null | undefined) =>
 
 const grams = (amount: number | undefined) => roundAmount(amount ?? 0, 'g');
 
-const daysLogged = (logged: number, days: number) =>
-  `${logged} of ${days} days logged`;
+const daysComplete = (complete: number, days: number) =>
+  `${complete} of ${days} days fully logged`;
 
 type TrendData = { from: string; to: string; days: readonly Day[] };
 
@@ -85,9 +85,9 @@ const energySummary = (
   average: NutrientVector,
 ) => {
   const last = days.at(-1);
-  const loggedCount = days.filter(({ logged }) => logged).length;
+  const completeCount = days.filter(({ complete }) => complete).length;
   const goal = averageOf(
-    days.flatMap(({ logged, goal }) => (logged && goal ? [goal] : [])),
+    days.flatMap(({ complete, goal }) => (complete && goal ? [goal] : [])),
   );
   const against =
     goal?.energy_kcal === undefined
@@ -100,13 +100,13 @@ const energySummary = (
       : ` The ${rollingAverageDays}-day average ends at ${formatAmount(rolling, 'kcal')}.`;
   return (
     `From ${formatDay(from)} to ${formatDay(to)}: ` +
-    `${daysLogged(loggedCount, days.length)}, ` +
+    `${daysComplete(completeCount, days.length)}, ` +
     `averaging ${formatAmount(average.energy_kcal ?? 0, 'kcal')} a day${against}.${lately}`
   );
 };
 
 const macroSummary = (average: NutrientVector) =>
-  `On an average logged day: ${macros
+  `On an average fully logged day: ${macros
     .map(
       (key) =>
         `${nutrientNames[key].toLowerCase()} ${formatAmount(average[key] ?? 0, 'g')}`,
@@ -138,7 +138,7 @@ export function TrendsOverview() {
       return <p className="text-muted-foreground text-sm">Loading…</p>;
     }
     const days = trend.data.days;
-    const average = loggedAverage(days);
+    const average = completeAverage(days);
     const weightPoints = weights.isSuccess
       ? pointsInRange(weightTrend(weights.data), range, today)
       : [];
@@ -152,7 +152,7 @@ export function TrendsOverview() {
         />
         {average === null ? (
           <p className="text-muted-foreground text-sm">
-            Nothing logged in the last {range.label}.
+            No fully logged days in the last {range.label}.
           </p>
         ) : (
           <>
@@ -223,7 +223,7 @@ function Summary({
   rate: number | null;
 }) {
   const headingId = useId();
-  const loggedCount = days.filter(({ logged }) => logged).length;
+  const completeCount = days.filter(({ complete }) => complete).length;
   const none = '–';
 
   return (
@@ -236,7 +236,7 @@ function Summary({
           Summary
         </h2>
         <p className="text-muted-foreground text-sm">
-          {daysLogged(loggedCount, days.length)}
+          {daysComplete(completeCount, days.length)}
         </p>
       </div>
       <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
@@ -311,9 +311,9 @@ function EnergyChart({
   const { days } = trend;
   const rows = useMemo(
     () =>
-      days.map(({ date, logged, totals, rollingAverage, goal }) => ({
+      days.map(({ date, complete, totals, rollingAverage, goal }) => ({
         date,
-        kcal: logged ? kcal(totals) : null,
+        kcal: complete ? kcal(totals) : null,
         average: kcal(rollingAverage),
         goal: kcal(goal),
       })),
@@ -336,10 +336,10 @@ function MacroChart({
 }) {
   const rows = useMemo(
     () =>
-      days.map(({ date, logged, totals }) => ({
+      days.map(({ date, complete, totals }) => ({
         date,
         ...Object.fromEntries(
-          macros.map((key) => [key, logged ? grams(totals[key]) : null]),
+          macros.map((key) => [key, complete ? grams(totals[key]) : null]),
         ),
       })),
     [days],

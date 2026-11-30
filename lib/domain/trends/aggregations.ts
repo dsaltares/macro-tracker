@@ -1,5 +1,5 @@
 import { addDays, daysBetween } from '../dates.ts';
-import { dayTotals } from '../diary/entries.ts';
+import { dayTotals, hasMainMeals, type Meal } from '../diary/entries.ts';
 import type { NutrientKey } from '../nutrition/nutrients.ts';
 import { type NutrientVector, scale, sum } from '../nutrition/vector.ts';
 
@@ -9,11 +9,19 @@ export const adherenceTolerance = 0.1;
 
 export const maxTrendRangeDays = 366;
 
-export type DatedSnapshot = { date: string; nutrients: NutrientVector };
+export type DatedSnapshot = {
+  date: string;
+  meal: Meal;
+  nutrients: NutrientVector;
+};
 
+// A day is logged once it has any entry, and complete once breakfast, lunch and
+// dinner are all logged. Averages and adherence count complete days alone, so a
+// day logged in part does not drag them down.
 export type DailyTotal = {
   date: string;
   logged: boolean;
+  complete: boolean;
   totals: NutrientVector;
 };
 
@@ -32,11 +40,11 @@ export const rollingWindowStart = (date: string) =>
 export const averageOf = (vectors: readonly NutrientVector[]) =>
   vectors.length === 0 ? null : scale(sum(vectors), 1 / vectors.length);
 
-const loggedOnly = <Day extends DailyTotal>(days: readonly Day[]) =>
-  days.filter(({ logged }) => logged);
+const completeOnly = <Day extends DailyTotal>(days: readonly Day[]) =>
+  days.filter(({ complete }) => complete);
 
-export const loggedAverage = (days: readonly DailyTotal[]) =>
-  averageOf(loggedOnly(days).map(({ totals }) => totals));
+export const completeAverage = (days: readonly DailyTotal[]) =>
+  averageOf(completeOnly(days).map(({ totals }) => totals));
 
 export const dailyTotals = (
   from: string,
@@ -52,7 +60,12 @@ export const dailyTotals = (
   }
   return datesFrom(from, to).map((date) => {
     const day = entriesByDate.get(date) ?? [];
-    return { date, logged: day.length > 0, totals: dayTotals(day) };
+    return {
+      date,
+      logged: day.length > 0,
+      complete: hasMainMeals(day),
+      totals: dayTotals(day),
+    };
   });
 };
 
@@ -64,7 +77,7 @@ export const trendDays = (
   const windowed = dailyTotals(rollingWindowStart(from), to, entries);
   return windowed.slice(rollingAverageDays - 1).map((day, index) => ({
     ...day,
-    rollingAverage: loggedAverage(
+    rollingAverage: completeAverage(
       windowed.slice(index, index + rollingAverageDays),
     ),
   }));
@@ -74,7 +87,7 @@ export const isWithinEnergyGoal = (kcal: number, goalKcal: number) =>
   Math.abs(kcal - goalKcal) <= adherenceTolerance * goalKcal;
 
 export const adherence = (days: readonly GoalDay[]) => {
-  const judged = loggedOnly(days).flatMap(({ totals, goal }) =>
+  const judged = completeOnly(days).flatMap(({ totals, goal }) =>
     goal?.energy_kcal === undefined
       ? []
       : [isWithinEnergyGoal(totals.energy_kcal ?? 0, goal.energy_kcal)],
@@ -86,7 +99,7 @@ export const adherence = (days: readonly GoalDay[]) => {
 
 export const daysWithData = (days: readonly DailyTotal[]) => {
   const counts: Partial<Record<NutrientKey, number>> = {};
-  for (const { totals } of loggedOnly(days)) {
+  for (const { totals } of completeOnly(days)) {
     for (const key of Object.keys(totals) as NutrientKey[]) {
       counts[key] = (counts[key] ?? 0) + 1;
     }
@@ -95,12 +108,12 @@ export const daysWithData = (days: readonly DailyTotal[]) => {
 };
 
 export const nutrientAverages = (days: readonly GoalDay[]) => {
-  const logged = loggedOnly(days);
+  const complete = completeOnly(days);
   return {
     days: days.length,
-    loggedDays: logged.length,
-    daysWithData: daysWithData(logged),
-    average: loggedAverage(logged),
-    goal: averageOf(logged.flatMap(({ goal }) => (goal ? [goal] : []))),
+    completeDays: complete.length,
+    daysWithData: daysWithData(complete),
+    average: completeAverage(complete),
+    goal: averageOf(complete.flatMap(({ goal }) => (goal ? [goal] : []))),
   };
 };
