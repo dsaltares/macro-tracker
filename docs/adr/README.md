@@ -27,6 +27,7 @@ order).
 | [0015](0015-prompt-install-with-an-inline-banner-behind-sign-in.md) | Prompt the install with an inline banner in the signed-in app | Accepted | 2026-10-20 |
 | [0016](0016-estimate-meals-with-an-agent-over-the-users-own-search.md) | Estimate meals with an agent over the user's own food search | Accepted | 2026-10-20 |
 | [0017](0017-import-a-history-from-cronometer-in-the-server-with-credentials-used-once.md) | Import a history from Cronometer in the server, with credentials used once | Accepted | 2026-10-21 |
+| [0018](0018-run-a-meal-estimate-apart-from-the-request-that-started-it.md) | Run a meal estimate apart from the request that started it | Accepted | 2026-12-03 |
 
 ## How to add one
 

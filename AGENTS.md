@@ -595,13 +595,21 @@ TS (strict), Yarn 4, Node 24, Next.js 16 App Router, React 19.
   (`previousEstimateSchema`, `lib/domain/diary/meal-estimate.ts`). It answers `401`, `503` while
   the estimator is off, `400` on a bad part, `413` for a photo over `maxPhotoBytes`, `415` for one
   that is not a JPEG or WebP, and otherwise `200` at once, streamed as newline-delimited JSON
-  (`MealEstimateLine`): a line `{ progress }` for each `MealEstimateProgress`, a blank line every
+  (`MealEstimateStreamLine`): first `{ run }`, the id of the estimate's run, then a line
+  `{ progress }` for each `MealEstimateProgress`, a blank line every
   `keepAliveMs` (10 s) so a proxy's timeout (Cloudflare's 100 s, a `524`) never fires on a long
   estimate, then `{ draft }`, the `MealDraft` resolved on the server with `mealDraft` over
   `resolveMealMatches`, or the estimator's failure as `{ error }`, logged without the photos.
   `cache-control: no-transform` keeps Next's and the proxy's compression from buffering it. The
-  browser going away cancels the stream and aborts the model through the request's `signal`.
-  The route in `app/api/meal-estimate/` only wires it to the server.
+  estimate is a run in `MealEstimateRuns` (`runs.ts`, ADR
+  [0018](docs/adr/0018-run-a-meal-estimate-apart-from-the-request-that-started-it.md)), which
+  outlives the request: the browser going away stops only its stream. `GET
+  /api/meal-estimate/<run>?after=<n>` (`mealEstimateRunRoute`) follows it again for the user who
+  started it, the same stream without `{ run }` from the line after the first `n`, and answers
+  `401`, `400` for a bad `after` and `404` (`RUN_NOT_FOUND`) for a run that is not the caller's
+  or is gone: runs live in the process (`getMealEstimateRuns()`, on `globalThis` since each route
+  handler bundles its own copy of the module), and a finished one is kept `keptRunMs` (15 min).
+  The routes in `app/api/meal-estimate/` only wire them to the server.
 - `components/label-scan/` — `LabelCapture`: *Take a photo* (a file input with
   `capture="environment"`) or *Choose a photo*, shrunk in the browser to 1,600 px on the long edge
   as WebP, JPEG where the browser cannot encode WebP (`shrinkPhoto`, `photo.ts`), sent with
@@ -616,7 +624,10 @@ TS (strict), Yarn 4, Node 24, Next.js 16 App Router, React 19.
   `shrinkPhoto` with `mealPhoto` (1,024 px at quality 0.75, smaller than a label's), with a
   thumbnail and remove, a description, *Estimate*: `requestMealEstimate` (`estimate.ts`) posts
   the form to `/api/meal-estimate` with upload progress (`postWithProgress` with `onText`, reading
-  the lines as they arrive), then `EstimateActivity` (`estimate-activity.tsx`): what the estimator
+  the lines as they arrive). When that connection drops or says nothing for `stalledAfterMs`
+  (25 s, as when Android freezes the tab in the background), it waits for the page to be visible
+  and follows the run with `GET /api/meal-estimate/<run>?after=<progress lines seen>`, up to
+  `maxFollowAttempts` (5) in a row that bring nothing new; then `EstimateActivity` (`estimate-activity.tsx`): what the estimator
   is on (*Looking at your meal…* until it says), the last paragraph of its thinking, the steps
   done and the seconds spent, folded by `withProgress`; failures
   as `LabelCapture` shows them, *Try again* keeping the photos) and
@@ -634,7 +645,8 @@ TS (strict), Yarn 4, Node 24, Next.js 16 App Router, React 19.
   `MealEstimate` counts the rounds, remounts the review on the revised draft with
   `draftChanges` marking rows *Changed* or *New*, and *Undo* brings back the draft that was sent;
   past `maxFeedbackRounds` the field is disabled and says so. Tests answer
-  `/api/meal-estimate` with `serveApi().use(handler)` (MSW intercepts the upload).
+  `/api/meal-estimate` and `/api/meal-estimate/:run` with `serveApi().use(handler)` (MSW
+  intercepts the upload).
 - `lib/trpc/` — tRPC 11 over the fetch adapter at `app/api/trpc/[trpc]`. `createContext({ headers })`
   hands every procedure its database, `now()`, `nextId()` and `caller`, resolved from the session
   (`null` without a confirmed one), so tests swap any of them. Procedures live in `routers/`,

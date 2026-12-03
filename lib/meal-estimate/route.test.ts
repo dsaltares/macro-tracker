@@ -14,7 +14,9 @@ import {
   keepAliveMs,
   maxMealEstimateBytes,
   mealEstimateRoute,
+  mealEstimateRunRoute,
 } from './route.ts';
+import { type MealEstimateRuns, mealEstimateRuns } from './runs.ts';
 
 const signedInHeader = 'x-test-user';
 
@@ -113,24 +115,45 @@ const estimates =
   async () =>
     result;
 
+const resolveCaller = async (headers: Headers) => {
+  const userId = headers.get(signedInHeader);
+  return userId === null ? null : { userId };
+};
+
 const route = (
   estimateMeal: EstimateMeal | null = estimates({ estimated: true, estimate }),
+  runs: MealEstimateRuns = mealEstimateRuns({ newId: () => 'run-1' }),
 ) => {
   const logger = pino({ enabled: false });
   const warn = vi.spyOn(logger, 'warn');
   return {
     warn,
+    runs,
     handle: mealEstimateRoute({
       estimateMeal,
       db: database(),
       logger,
-      resolveCaller: async (headers) => {
-        const userId = headers.get(signedInHeader);
-        return userId === null ? null : { userId };
-      },
+      resolveCaller,
+      runs,
     }),
+    follow: (runId: string, after = 0, userId: string | null = 'user-1') =>
+      mealEstimateRunRoute({ resolveCaller, runs })(
+        new Request(
+          `http://localhost/api/meal-estimate/${runId}?after=${after}`,
+          { headers: userId === null ? {} : { [signedInHeader]: userId } },
+        ),
+        runId,
+      ),
   };
 };
+
+const linesOf = async (response: Response) =>
+  (await response.text())
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line));
+
+const answerOf = async (response: Response) => (await linesOf(response)).at(-1);
 
 type Fields = {
   photos?: Uint8Array[];
@@ -213,7 +236,7 @@ describe('the meal estimate route', () => {
       'no-store, no-transform',
     );
     expect(response.headers.get('content-type')).toBe('application/x-ndjson');
-    const { draft: answered } = await response.json();
+    const { draft: answered } = await answerOf(response);
     expect(answered).toMatchObject({
       items: [
         {
@@ -238,7 +261,6 @@ describe('the meal estimate route', () => {
         getFood: expect.any(Function),
         resolveMatches: expect.any(Function),
       }),
-      signal: expect.any(AbortSignal),
       onProgress: expect.any(Function),
       recordCall: expect.any(Function),
     });
@@ -268,7 +290,7 @@ describe('the meal estimate route', () => {
   it("leaves another user's food unresolved", async () => {
     const response = await route().handle(post({}, 'user-2'));
 
-    expect(await response.json()).toMatchObject({
+    expect(await answerOf(response)).toMatchObject({
       draft: {
         items: [
           { kind: 'guess', name: 'Oats', unresolved: true, nutrients: {} },
@@ -278,18 +300,15 @@ describe('the meal estimate route', () => {
     });
   });
 
-  it('streams a line for each thing the estimator does before the draft', async () => {
+  it('streams the run, then a line for each thing the estimator does before the draft', async () => {
     const response = await route(async ({ onProgress }) => {
       onProgress?.({ kind: 'thinking', text: 'Porridge.' });
       onProgress?.({ kind: 'searching', query: 'oats' });
       return { estimated: true, estimate };
     }).handle(post());
 
-    const lines = (await response.text())
-      .split('\n')
-      .filter((line) => line !== '')
-      .map((line) => JSON.parse(line));
-    expect(lines).toMatchObject([
+    expect(await linesOf(response)).toMatchObject([
+      { run: 'run-1' },
       { progress: { kind: 'thinking', text: 'Porridge.' } },
       { progress: { kind: 'searching', query: 'oats' } },
       { draft: { items: [{ name: 'Rolled oats' }] } },
@@ -419,7 +438,7 @@ describe('the meal estimate route', () => {
       const response = await handle(post());
 
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ error: failure });
+      expect(await answerOf(response)).toEqual({ error: failure });
       expect(warn).toHaveBeenCalledWith(
         { userId: 'user-1', failure, error: 'It failed' },
         'A meal could not be estimated',
@@ -432,7 +451,7 @@ describe('the meal estimate route', () => {
       throw new Error('The database went away');
     }).handle(post());
 
-    expect(await response.json()).toEqual({ error: 'unavailable' });
+    expect(await answerOf(response)).toEqual({ error: 'unavailable' });
   });
 
   it('keeps the answer alive with blank lines while the estimator works', async () => {
@@ -448,7 +467,9 @@ describe('the meal estimate route', () => {
       const reader = (response.body as ReadableStream<Uint8Array>).getReader();
       const decoder = new TextDecoder();
 
-      expect(decoder.decode((await reader.read()).value)).toBe('\n');
+      expect(decoder.decode((await reader.read()).value)).toBe(
+        '{"run":"run-1"}\n',
+      );
       await vi.advanceTimersByTimeAsync(keepAliveMs * 2);
       expect(decoder.decode((await reader.read()).value)).toBe('\n');
       expect(decoder.decode((await reader.read()).value)).toBe('\n');
@@ -463,17 +484,93 @@ describe('the meal estimate route', () => {
     }
   });
 
-  it('aborts the estimate when the browser goes away', async () => {
-    let signal: AbortSignal | undefined;
-    const response = await route(
-      (request) =>
-        new Promise(() => {
-          signal = request.signal;
+  it('keeps estimating when the browser goes away, for it to follow the run again', async () => {
+    let finish = (_: MealEstimateResult) => {};
+    const { handle, follow } = route(
+      ({ onProgress }) =>
+        new Promise((resolve) => {
+          onProgress?.({ kind: 'thinking', text: 'Porridge.' });
+          onProgress?.({ kind: 'searching', query: 'oats' });
+          finish = resolve;
         }),
-    ).handle(post());
-
+    );
+    const response = await handle(post());
     await response.body?.cancel();
 
-    expect(signal?.aborted).toBe(true);
+    const followed = await follow('run-1', 1);
+    finish({ estimated: true, estimate });
+
+    expect(followed.status).toBe(200);
+    expect(await linesOf(followed)).toMatchObject([
+      { progress: { kind: 'searching', query: 'oats' } },
+      { draft: { items: [{ name: 'Rolled oats' }] } },
+    ]);
+  });
+});
+
+describe('following a meal estimate run', () => {
+  it('answers what is left of a finished run and ends', async () => {
+    const { handle, follow } = route(async ({ onProgress }) => {
+      onProgress?.({ kind: 'searching', query: 'oats' });
+      return { estimated: false, failure: 'unreadable', message: 'No' };
+    });
+    await (await handle(post())).text();
+
+    expect(await linesOf(await follow('run-1'))).toEqual([
+      { progress: { kind: 'searching', query: 'oats' } },
+      { error: 'unreadable' },
+    ]);
+    expect(await linesOf(await follow('run-1', 2))).toEqual([]);
+  });
+
+  it("answers 404 for another user's run and one it does not know", async () => {
+    const { handle, follow } = route();
+    await (await handle(post())).text();
+
+    expect((await follow('run-1', 0, 'user-2')).status).toBe(404);
+    const unknown = await follow('run-2');
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({ error: 'RUN_NOT_FOUND' });
+  });
+
+  it('answers 401 without a session', async () => {
+    const { handle, follow } = route();
+    await (await handle(post())).text();
+
+    expect((await follow('run-1', 0, null)).status).toBe(401);
+  });
+
+  it.each(['-1', '1.5', 'two'])(
+    'answers 400 for lines after %s',
+    async (after) => {
+      const { handle, runs } = route();
+      await (await handle(post())).text();
+
+      const response = await mealEstimateRunRoute({ resolveCaller, runs })(
+        new Request(`http://localhost/api/meal-estimate/run-1?after=${after}`, {
+          headers: { [signedInHeader]: 'user-1' },
+        }),
+        'run-1',
+      );
+
+      expect(response.status).toBe(400);
+    },
+  );
+
+  it('forgets a finished run after a while', async () => {
+    vi.useFakeTimers();
+    try {
+      const { handle, follow } = route(
+        undefined,
+        mealEstimateRuns({ newId: () => 'run-1', keptMs: 1000 }),
+      );
+      await (await handle(post())).text();
+
+      expect((await follow('run-1', 2)).status).toBe(200);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await follow('run-1', 2)).status).toBe(404);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

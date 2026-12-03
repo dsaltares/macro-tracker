@@ -48,6 +48,7 @@ export const estimateErrorMessages: Record<EstimateError, string> = {
   'rate-limited':
     'Too many meals are being estimated. Wait a moment and try again.',
   unavailable: 'Meal estimates are unavailable right now. Try again.',
+  RUN_NOT_FOUND: 'The estimate was lost on the way back. Try again.',
   offline: 'The photos could not be sent. Check your connection and try again.',
 };
 
@@ -55,6 +56,7 @@ const retriable: ReadonlySet<EstimateError> = new Set([
   'unreadable',
   'rate-limited',
   'unavailable',
+  'RUN_NOT_FOUND',
   'offline',
 ]);
 

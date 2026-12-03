@@ -9,8 +9,6 @@ import {
 } from '../db/meal-estimator-foods.ts';
 import type { Database } from '../db/schema.ts';
 import {
-  type MealDraft,
-  type MealEstimateProgress,
   maxMealDescriptionLength,
   maxMealPhotos,
   mealDraft,
@@ -24,6 +22,7 @@ import {
   readUpTo,
 } from '../photo-upload.ts';
 import type { Caller } from '../trpc/context.ts';
+import type { FollowRun, MealEstimateLine, MealEstimateRuns } from './runs.ts';
 
 const maxFieldBytes = 256 * 1024;
 
@@ -39,6 +38,7 @@ export type MealEstimateError =
   | 'PHOTO_TOO_LARGE'
   | 'UNSUPPORTED_PHOTO'
   | 'INVALID_REQUEST'
+  | 'RUN_NOT_FOUND'
   | AiFailure;
 
 const failed = (error: MealEstimateError, status: number) =>
@@ -116,37 +116,54 @@ const fieldsOf = (form: FormData): MealEstimateForm | null => {
 
 // A proxy in front of the server, such as Cloudflare's, drops a request whose answer has not
 // started within 100 seconds, and an estimate of many photos can take longer. So once the
-// request is valid the answer starts at once, 200, as newline-delimited JSON: a line
-// `{ progress }` for each thing the estimator does (`MealEstimateProgress`), a blank line every
-// few seconds while it is quiet, and a last line `{ draft }` or the estimator's failure as
-// `{ error }`.
+// request is valid the answer starts at once, 200, as newline-delimited JSON: a line `{ run }`
+// naming the run, a line `{ progress }` for each thing the estimator does
+// (`MealEstimateProgress`), a blank line every few seconds while it is quiet, and a last line
+// `{ draft }` or the estimator's failure as `{ error }`.
 export const keepAliveMs = 10_000;
 
-export type MealEstimateLine =
-  | { progress: MealEstimateProgress }
-  | { draft: MealDraft }
-  | { error: AiFailure };
+export type { MealEstimateLine } from './runs.ts';
+
+export type MealEstimateStreamLine = MealEstimateLine | { run: string };
 
 const encoder = new TextEncoder();
 
 const keepAlive = encoder.encode('\n');
 
-const lineOf = (line: MealEstimateLine) =>
+const lineOf = (line: MealEstimateStreamLine) =>
   encoder.encode(`${JSON.stringify(line)}\n`);
 
+const isLast = (line: MealEstimateLine) => !('progress' in line);
+
+const followed = (
+  runs: MealEstimateRuns,
+  userId: string,
+  runId: string,
+  after: number,
+  onLine: FollowRun,
+) =>
+  runs.follow(userId, runId, after, onLine) ?? {
+    finished: true,
+    stop: () => {},
+  };
+
 const streamed = (
-  requestSignal: AbortSignal,
-  logger: Logger,
-  answer: (
-    signal: AbortSignal,
-    onProgress: (progress: MealEstimateProgress) => void,
-  ) => Promise<MealEstimateLine>,
+  first: MealEstimateStreamLine | null,
+  follow: (onLine: FollowRun) => { finished: boolean; stop: () => void },
 ) => {
-  const closed = new AbortController();
-  const aborted = AbortSignal.any([requestSignal, closed.signal]);
   let timer: ReturnType<typeof setInterval> | undefined;
+  let stop = () => {};
   const body = new ReadableStream<Uint8Array>({
     start: (controller) => {
+      const close = () => {
+        clearInterval(timer);
+        stop();
+        try {
+          controller.close();
+        } catch {
+          // The browser went away and cancelled the stream.
+        }
+      };
       const send = (chunk: Uint8Array) => {
         try {
           controller.enqueue(chunk);
@@ -154,26 +171,22 @@ const streamed = (
           // The browser went away and cancelled the stream.
         }
       };
-      send(keepAlive);
+      send(first === null ? keepAlive : lineOf(first));
       timer = setInterval(() => send(keepAlive), keepAliveMs);
-      answer(aborted, (progress) => send(lineOf({ progress })))
-        .catch((error: unknown): MealEstimateLine => {
-          logger.error({ err: error }, 'A meal estimate failed');
-          return { error: 'unavailable' };
-        })
-        .then((line) => {
-          clearInterval(timer);
-          send(lineOf(line));
-          try {
-            controller.close();
-          } catch {
-            // The browser went away and cancelled the stream.
-          }
-        });
+      const following = follow((line) => {
+        send(lineOf(line));
+        if (isLast(line)) {
+          close();
+        }
+      });
+      stop = following.stop;
+      if (following.finished) {
+        close();
+      }
     },
     cancel: () => {
       clearInterval(timer);
-      closed.abort();
+      stop();
     },
   });
   return new Response(body, {
@@ -191,10 +204,17 @@ export type MealEstimateRouteOptions = {
   resolveCaller: (headers: Headers) => Promise<Caller | null>;
   db: Kysely<Database>;
   logger: Logger;
+  runs: MealEstimateRuns;
 };
 
 export const mealEstimateRoute =
-  ({ estimateMeal, resolveCaller, db, logger }: MealEstimateRouteOptions) =>
+  ({
+    estimateMeal,
+    resolveCaller,
+    db,
+    logger,
+    runs,
+  }: MealEstimateRouteOptions) =>
   async (request: Request) => {
     const caller = await resolveCaller(request.headers);
     if (caller === null) {
@@ -228,32 +248,70 @@ export const mealEstimateRoute =
       return failed('UNSUPPORTED_PHOTO', 415);
     }
     const reader = { db, userId: caller.userId };
-    return streamed(request.signal, logger, async (aborted, onProgress) => {
-      const result = await estimateMeal({
-        photos,
-        description: fields.description,
-        foods: mealEstimatorFoods(reader),
-        signal: aborted,
-        onProgress,
-        recordCall: llmCallRecorder({ ...reader, logger }),
-        ...(fields.previous === undefined ? {} : { previous: fields.previous }),
-      });
-      if (!result.estimated) {
-        logger.warn(
-          {
-            userId: caller.userId,
-            failure: result.failure,
-            error: result.message,
-          },
-          'A meal could not be estimated',
-        );
-        return { error: result.failure };
+    const runId = runs.start(caller.userId, async (onProgress) => {
+      try {
+        const result = await estimateMeal({
+          photos,
+          description: fields.description,
+          foods: mealEstimatorFoods(reader),
+          onProgress,
+          recordCall: llmCallRecorder({ ...reader, logger }),
+          ...(fields.previous === undefined
+            ? {}
+            : { previous: fields.previous }),
+        });
+        if (!result.estimated) {
+          logger.warn(
+            {
+              userId: caller.userId,
+              failure: result.failure,
+              error: result.message,
+            },
+            'A meal could not be estimated',
+          );
+          return { error: result.failure };
+        }
+        return {
+          draft: mealDraft(
+            result.estimate,
+            await resolveMealMatches(reader, result.estimate),
+          ),
+        };
+      } catch (error) {
+        logger.error({ err: error }, 'A meal estimate failed');
+        return { error: 'unavailable' };
       }
-      return {
-        draft: mealDraft(
-          result.estimate,
-          await resolveMealMatches(reader, result.estimate),
-        ),
-      };
     });
+    return streamed({ run: runId }, (onLine) =>
+      followed(runs, caller.userId, runId, 0, onLine),
+    );
+  };
+
+export type MealEstimateRunRouteOptions = {
+  resolveCaller: (headers: Headers) => Promise<Caller | null>;
+  runs: MealEstimateRuns;
+};
+
+const afterOf = (url: string) => {
+  const after = Number(new URL(url).searchParams.get('after') ?? 0);
+  return Number.isSafeInteger(after) && after >= 0 ? after : null;
+};
+
+export const mealEstimateRunRoute =
+  ({ resolveCaller, runs }: MealEstimateRunRouteOptions) =>
+  async (request: Request, runId: string) => {
+    const caller = await resolveCaller(request.headers);
+    if (caller === null) {
+      return failed('UNAUTHORIZED', 401);
+    }
+    const after = afterOf(request.url);
+    if (after === null) {
+      return invalid();
+    }
+    if (!runs.owns(caller.userId, runId)) {
+      return failed('RUN_NOT_FOUND', 404);
+    }
+    return streamed(null, (onLine) =>
+      followed(runs, caller.userId, runId, after, onLine),
+    );
   };
