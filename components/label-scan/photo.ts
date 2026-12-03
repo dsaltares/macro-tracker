@@ -72,9 +72,11 @@ export const postWithProgress = (
   body: Blob | FormData,
   onProgress: UploadProgress,
   onText?: (text: string) => void,
+  signal?: AbortSignal,
 ) =>
   new Promise<Answer>((resolve) => {
     const request = new XMLHttpRequest();
+    signal?.addEventListener('abort', () => request.abort());
     request.open('POST', url);
     request.responseType = onText === undefined ? 'json' : 'text';
     if (body instanceof Blob) {
@@ -98,6 +100,7 @@ export const postWithProgress = (
       });
     };
     request.onerror = () => resolve({ answered: false });
+    request.onabort = () => resolve({ answered: false });
     request.send(body);
   });
 

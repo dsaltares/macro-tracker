@@ -158,11 +158,11 @@ const draftOfSeeded = (
 const seedDraft = async (extra: unknown[] = []) =>
   draftOfSeeded(await seedFoods(), { extra });
 
-// The route answers newline-delimited JSON: a keep-alive, progress lines, then the draft.
+// The route answers newline-delimited JSON: the run, progress lines, then the draft.
 const drafted = (draft: MealDraft) =>
   new HttpResponse(
     [
-      '',
+      JSON.stringify({ run: 'run-1' }),
       JSON.stringify({ progress: { kind: 'searching', query: 'eggs' } }),
       JSON.stringify({ draft }),
       '',
@@ -179,6 +179,37 @@ const answering = (...responses: Response[]) => {
     }),
   );
   return posted;
+};
+
+// The connection dropped mid-estimate: the run and a progress line, and no answer.
+const dropped = () =>
+  new HttpResponse(
+    [
+      JSON.stringify({ run: 'run-1' }),
+      JSON.stringify({ progress: { kind: 'searching', query: 'eggs' } }),
+      '',
+    ].join('\n'),
+    { headers: { 'content-type': 'application/x-ndjson' } },
+  );
+
+const following = (...responses: Response[]) => {
+  const followed: string[] = [];
+  api.use(
+    http.get('*/api/meal-estimate/:run', ({ request }) => {
+      const { pathname, search } = new URL(request.url);
+      followed.push(`${pathname}${search}`);
+      return responses.shift() ?? HttpResponse.json({}, { status: 500 });
+    }),
+  );
+  return followed;
+};
+
+const setVisibility = (state: DocumentVisibilityState) => {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => state,
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
 };
 
 const renderSheet = (mealEstimates = true, onClose = () => {}) =>
@@ -362,6 +393,55 @@ describe('MealPhotoStep', () => {
       screen.queryByRole('button', { name: 'Try again' }),
     ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Estimate' })).toBeEnabled();
+  });
+});
+
+describe('a meal estimate whose connection drops', () => {
+  it('follows the run on from the progress it has seen', async () => {
+    answering(dropped());
+    const followed = following(drafted(await seedDraft()));
+    const { user } = renderSheet();
+
+    await estimate(user);
+
+    expect(followed).toEqual(['/api/meal-estimate/run-1?after=1']);
+  });
+
+  it('waits for the app to come back to the foreground to follow it', async () => {
+    answering(dropped());
+    const followed = following(drafted(await seedDraft()));
+    const { user } = renderSheet();
+    try {
+      await choosePhotosAndDescribe(user);
+      setVisibility('hidden');
+      await user.click(screen.getByRole('button', { name: 'Estimate' }));
+
+      expect(await screen.findByText(/Searching/)).toBeInTheDocument();
+      expect(followed).toEqual([]);
+
+      setVisibility('visible');
+
+      expect(
+        await screen.findByRole('region', { name: 'Review the meal' }),
+      ).toBeInTheDocument();
+      expect(followed).toHaveLength(1);
+    } finally {
+      setVisibility('visible');
+    }
+  });
+
+  it('offers to try again when the server no longer has the run', async () => {
+    answering(dropped());
+    following(HttpResponse.json({ error: 'RUN_NOT_FOUND' }, { status: 404 }));
+    const { user } = renderSheet();
+
+    await choosePhotosAndDescribe(user);
+    await user.click(screen.getByRole('button', { name: 'Estimate' }));
+
+    expect(
+      await screen.findByText(estimateErrorMessages.RUN_NOT_FOUND),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
   });
 });
 
